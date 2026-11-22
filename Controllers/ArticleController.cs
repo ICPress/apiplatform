@@ -344,12 +344,11 @@ public class ArticleController : ControllerBase
 
             if (role == ConfigUtil.JWT_ADMIN_ROLE)
             {
-                // Admins see all articles awaiting first review (no rejection reason set yet)
+                // Preserve the admin review queue: show all items awaiting review.
                 pendingCmd.CommandText = "SELECT slug_title, rejection_reason FROM article_pending_review WHERE rejection_reason = ''";
             }
             else
             {
-                // Regular users see only their own pending or rejected articles
                 pendingCmd.CommandText = "SELECT slug_title,rejection_reason FROM article_pending_review WHERE username = @username";
                 pendingCmd.Parameters.AddWithValue("@username", username);
             }
@@ -770,6 +769,8 @@ public class ArticleController : ControllerBase
     public async Task<List<StoryPublishedModel>> GetPublishedBy(string username, int count = 10, int offset = 0)
     {
         var (loggedInUsername, role) = ConfigUtil.GetUsernameAndRoleFromClaims(HttpContext.User.Identity as ClaimsIdentity);
+        var isRequestingAuthor = !string.IsNullOrWhiteSpace(loggedInUsername) &&
+            string.Equals(loggedInUsername, username, StringComparison.OrdinalIgnoreCase);
         var storyArticles = new List<StoryPublishedModel>();
         var userArticleIds = new List<string>();
 
@@ -780,20 +781,18 @@ public class ArticleController : ControllerBase
         await connectionStory.OpenAsync();
         await connection.OpenAsync();
 
-        // Hydrate pending review articles when review mode is enabled
-        if (_serverSettings.RequireArticleReview && loggedInUsername == username)
+        // Authors see their own submissions; administrators retain the full review queue.
+        if (_serverSettings.RequireArticleReview && (isRequestingAuthor || role == ConfigUtil.JWT_ADMIN_ROLE))
         {
             var pendingCmd = new MySql.Data.MySqlClient.MySqlCommand();
             pendingCmd.Connection = connectionStory;
 
             if (role == ConfigUtil.JWT_ADMIN_ROLE)
             {
-                // Admins see all articles awaiting first review (no rejection reason set yet)
                 pendingCmd.CommandText = "SELECT slug_title, rejection_reason FROM article_pending_review WHERE rejection_reason = ''";
             }
             else
             {
-                // Regular users see only their own pending or rejected articles
                 pendingCmd.CommandText = "SELECT slug_title,rejection_reason FROM article_pending_review WHERE username = @username";
                 pendingCmd.Parameters.AddWithValue("@username", username);
             }
@@ -829,9 +828,18 @@ public class ArticleController : ControllerBase
         }
 
         var mySqlCommand = new MySql.Data.MySqlClient.MySqlCommand();
-        mySqlCommand.CommandText = "SELECT slug_title FROM user_stories WHERE username = @username ORDER BY published_at DESC";
+        mySqlCommand.CommandText = @"SELECT us.slug_title
+            FROM user_stories us
+            WHERE us.username = @username
+              AND (@includePending = 1 OR NOT EXISTS (
+                  SELECT 1 FROM article_pending_review pending
+                  WHERE pending.slug_title = us.slug_title))
+            ORDER BY us.published_at DESC";
         mySqlCommand.Connection = connectionStory;
         mySqlCommand.Parameters.AddWithValue("@username", username);
+        // Authors retain the existing private view of every submitted article;
+        // anonymous visitors and all other accounts only receive reviewed articles.
+        mySqlCommand.Parameters.AddWithValue("@includePending", isRequestingAuthor ? 1 : 0);
 
         await using (var reader = await mySqlCommand.ExecuteReaderAsync())
         {

@@ -34,7 +34,9 @@ public static class ProfileImageUpload
         var name="profile_"+Guid.NewGuid().ToString("N")+".jpg";
         var largeUrl=ObjectUrl(settings.SwiftBucketLargePath,name);
         bool needsPreview=width>PreviewLimit||height>PreviewLimit;
-        var smallUrl=needsPreview?ObjectUrl(settings.SwiftBucketSmallPath,name):null;
+        // Small CDN objects use the same base filename as the large object,
+        // prefixed with m_ (for example m_profile_<guid>.jpg).
+        var smallUrl=needsPreview?ObjectUrl(settings.SwiftBucketSmallPath,"m_"+name):null;
         if(largeUrl==null||(needsPreview&&smallUrl==null))return null;
         using var client=new HttpClient();
         var token=await GeneralUtil.StartGetNewTokenTask(client,"",settings,logger);
@@ -75,7 +77,7 @@ public static class ProfileImageUpload
         using var authClient=new HttpClient();var token=await GeneralUtil.StartGetNewTokenTask(authClient,"",settings,logger);if(string.IsNullOrWhiteSpace(token))return null;
         using var client=new HttpClient(new HttpClientHandler{AllowAutoRedirect=false});
         if(!await CheckObject(client,ObjectUrl(settings.SwiftBucketLargePath,receipt.Name),token,receipt.Width,receipt.Height))return null;
-        if(receipt.MinWidth.HasValue&&receipt.MinHeight.HasValue&&!await CheckObject(client,ObjectUrl(settings.SwiftBucketSmallPath,receipt.Name),token,receipt.MinWidth.Value,receipt.MinHeight.Value))return null;
+        if(receipt.MinWidth.HasValue&&receipt.MinHeight.HasValue&&!await CheckObject(client,ObjectUrl(settings.SwiftBucketSmallPath,"m_"+receipt.Name),token,receipt.MinWidth.Value,receipt.MinHeight.Value))return null;
         return JsonSerializer.Serialize(new ImageInfoMetadata{Name=receipt.Name,Width=receipt.Width,Height=receipt.Height,MinWidth=receipt.MinWidth,MinHeight=receipt.MinHeight});
     }
 }

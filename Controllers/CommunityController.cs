@@ -4,14 +4,12 @@ using MySql.Data.MySqlClient;
 using System.ComponentModel.DataAnnotations;
 using System.Security.Claims;
 using System.Text.Json;
+using apiplatform.Utils;
 namespace apiplatform.Controllers;
 [ApiController, Authorize, Route("Community")]
 public class CommunityController(ServerSettings settings, ILogger<CommunityController> logger) : ControllerBase
 {
-    private string? CurrentUser
-    {
-        get { var (username,role)=ConfigUtil.GetUsernameAndRoleFromClaims(User.Identity as ClaimsIdentity); return role is ConfigUtil.JWT_DEFAULT_ROLE or ConfigUtil.JWT_ADMIN_ROLE ? username : null; }
-    }
+    private string? CurrentUser => CurrentUserUtil.CurrentUsername(User);
     private async Task<MySqlConnection> Open()
     {
         var db=new MySqlConnection(settings.MysqlConnectionStoryPop);
