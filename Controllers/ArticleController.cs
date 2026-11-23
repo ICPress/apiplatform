@@ -427,7 +427,7 @@ public class ArticleController : ControllerBase
                 var selectFrom = topId - (uint)offset;
 
                 var listCmd = new MySql.Data.MySqlClient.MySqlCommand(
-                    "SELECT us.slug_title FROM user_stories us WHERE us.story_id <= @select_from ORDER BY us.story_id DESC LIMIT @count", connectionStory);
+                    "SELECT us.slug_title FROM user_stories us left join article_pending_review rw on rw.slug_title = us.slug_title WHERE us.story_id <= @select_from and rw.slug_title IS NULL ORDER BY us.story_id DESC LIMIT @count", connectionStory);
                 listCmd.Parameters.AddWithValue("@select_from", selectFrom);
                 listCmd.Parameters.AddWithValue("@count", count);
 
