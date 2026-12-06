@@ -64,6 +64,32 @@ public class InstrumentController(ServerSettings settings) : ControllerBase
             reader.GetString(3), reader.GetString(4), reader.GetBoolean(5));
     }
 
+    // Public, unmetered listing identities only: no research or price data.
+    // Read the same stock_ticker catalog used by GetByListing, without search/market filters.
+    [HttpGet("sitemap-listings")]
+    public async Task<IActionResult> SitemapListings(CancellationToken cancellationToken)
+    {
+        using var connection = NewConnection();
+        await connection.OpenAsync(cancellationToken);
+        using var command = new MySqlCommand(@"SELECT country_code, exchange_code, ticker_symbol
+            FROM stock_ticker
+            WHERE country_code IS NOT NULL AND exchange_code IS NOT NULL AND ticker_symbol IS NOT NULL
+            ORDER BY country_code, exchange_code, ticker_symbol, stock_ticker_id", connection);
+        using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var items = new List<SitemapListing>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var country = reader.GetString(0).Trim().ToUpperInvariant();
+            var exchange = reader.GetString(1).Trim();
+            var symbol = reader.GetString(2).Trim();
+            if (ValidListingParts(country, exchange, symbol))
+                items.Add(new SitemapListing(country, exchange, symbol));
+        }
+        return Ok(items.Distinct().ToArray());
+    }
+
+    private sealed record SitemapListing(string CountryCode, string Exchange, string Symbol);
+
     [HttpGet("search")]
     public async Task<IActionResult> Search(string? q, CancellationToken cancellationToken)
     {
@@ -172,20 +198,20 @@ public class InstrumentController(ServerSettings settings) : ControllerBase
         return Ok(result);
     }
 
-    [Authorize]
+    [AllowAnonymous]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     [HttpGet("view-access/{country}/{market}/{symbol}")]
     public async Task<IActionResult> ViewAccess(string country, string market, string symbol,
         CancellationToken cancellationToken)
     {
         if (!ValidListingParts(country, market, symbol)) return BadRequest();
-        var username = CurrentUserUtil.CurrentUsername(User);
-        if (username == null) return Unauthorized();
+        if (User.Identity?.IsAuthenticated != true && GuestInstrumentAccess.GetTicket(HttpContext, settings) == null) return Unauthorized();
         using var connection = NewConnection();
         await connection.OpenAsync(cancellationToken);
         var ticker = await ResolveTickerAsync(country, market, symbol, connection, cancellationToken);
         if (ticker == null) return NotFound();
-        var result = await InstrumentViewAccess.CheckAsync(connection, username, ticker.Id, cancellationToken);
-        if (!result.Found) return Unauthorized();
+        var result = await GuestInstrumentAccess.CheckRequestAsync(HttpContext, settings, connection, ticker.Id, cancellationToken);
+        if (result == null || !result.Found) return Unauthorized();
         return Ok(result);
     }
 
@@ -380,20 +406,20 @@ public class InstrumentController(ServerSettings settings) : ControllerBase
 
     // Returns only non-GEX and non-wall levels from the most recent Pine script.
     // Weekly GEX wall levels are sourced separately from stock_weekly_gex.
-    [Authorize]
+    [AllowAnonymous]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     [HttpGet("pivots/{country}/{market}/{symbol}")]
     public async Task<IActionResult> LatestPivots(string country, string market, string symbol,
         CancellationToken cancellationToken)
     {
         if (!ValidListingParts(country, market, symbol)) return BadRequest();
+        if (User.Identity?.IsAuthenticated != true && GuestInstrumentAccess.GetTicket(HttpContext, settings) == null) return Unauthorized();
         using var connection = NewConnection();
         await connection.OpenAsync(cancellationToken);
         var ticker = await ResolveTickerAsync(country, market, symbol, connection, cancellationToken);
         if (ticker == null) return NotFound();
-        var username = CurrentUserUtil.CurrentUsername(User);
-        if (username == null) return Unauthorized();
-        var access = await InstrumentViewAccess.CheckAsync(connection, username, ticker.Id, cancellationToken);
-        if (!access.Found) return Unauthorized();
+        var access = await GuestInstrumentAccess.CheckRequestAsync(HttpContext, settings, connection, ticker.Id, cancellationToken);
+        if (access == null || !access.Found) return Unauthorized();
         if (!access.Allowed) return StatusCode(StatusCodes.Status429TooManyRequests, access);
 
         using var command = new MySqlCommand(@"
@@ -432,20 +458,20 @@ public class InstrumentController(ServerSettings settings) : ControllerBase
         return Ok(levels);
     }
 
-    [Authorize]
+    [AllowAnonymous]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     [HttpGet("gex/{country}/{market}/{symbol}")]
     public async Task<IActionResult> FutureGex(string country, string market, string symbol,
         CancellationToken cancellationToken)
     {
         if (!ValidListingParts(country, market, symbol)) return BadRequest();
+        if (User.Identity?.IsAuthenticated != true && GuestInstrumentAccess.GetTicket(HttpContext, settings) == null) return Unauthorized();
         using var connection = NewConnection();
         await connection.OpenAsync(cancellationToken);
         var ticker = await ResolveTickerAsync(country, market, symbol, connection, cancellationToken);
         if (ticker == null) return NotFound();
-        var username = CurrentUserUtil.CurrentUsername(User);
-        if (username == null) return Unauthorized();
-        var access = await InstrumentViewAccess.CheckAsync(connection, username, ticker.Id, cancellationToken);
-        if (!access.Found) return Unauthorized();
+        var access = await GuestInstrumentAccess.CheckRequestAsync(HttpContext, settings, connection, ticker.Id, cancellationToken);
+        if (access == null || !access.Found) return Unauthorized();
         if (!access.Allowed) return StatusCode(StatusCodes.Status429TooManyRequests, access);
         using var command = new MySqlCommand(@"SELECT expiration_date, expiration_type, net_exposure,
             call_exposure, put_exposure, call_wall_price, put_wall_price, gamma_flip_price, gamma_flip_method, updated_at
@@ -536,20 +562,20 @@ public class InstrumentController(ServerSettings settings) : ControllerBase
         });
     }
 
-    [Authorize]
+    [AllowAnonymous]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     [HttpGet("pine-scripts/{country}/{market}/{symbol}")]
     public async Task<IActionResult> LatestPineScripts(string country, string market, string symbol,
         CancellationToken cancellationToken)
     {
         if (!ValidListingParts(country, market, symbol)) return BadRequest();
+        if (User.Identity?.IsAuthenticated != true && GuestInstrumentAccess.GetTicket(HttpContext, settings) is not { IsCrawler: false }) return Unauthorized();
         using var connection = NewConnection();
         await connection.OpenAsync(cancellationToken);
         var ticker = await ResolveTickerAsync(country, market, symbol, connection, cancellationToken);
         if (ticker == null) return NotFound();
-        var username = CurrentUserUtil.CurrentUsername(User);
-        if (username == null) return Unauthorized();
-        var access = await InstrumentViewAccess.CheckAsync(connection, username, ticker.Id, cancellationToken);
-        if (!access.Found) return Unauthorized();
+        var access = await GuestInstrumentAccess.CheckRequestAsync(HttpContext, settings, connection, ticker.Id, cancellationToken, allowCrawler: false);
+        if (access == null || !access.Found) return Unauthorized();
         if (!access.Allowed) return StatusCode(StatusCodes.Status429TooManyRequests, access);
         using var command = new MySqlCommand(@"
             SELECT pine_script_id, created_date,
@@ -639,6 +665,7 @@ public class InstrumentController(ServerSettings settings) : ControllerBase
     }
 
     [AllowAnonymous]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     [HttpGet("pattern")]
     public async Task<IActionResult> Pattern(
         [FromQuery] string? name,
@@ -661,10 +688,8 @@ public class InstrumentController(ServerSettings settings) : ControllerBase
 
             if (!preview)
             {
-                var username = CurrentUserUtil.CurrentUsername(User);
-                if (username == null) return Unauthorized();
-                var access = await InstrumentViewAccess.CheckAsync(connection, username, ticker.Id, cancellationToken);
-                if (!access.Found) return Unauthorized();
+                var access = await GuestInstrumentAccess.CheckRequestAsync(HttpContext, settings, connection, ticker.Id, cancellationToken);
+                if (access == null || !access.Found) return Unauthorized();
                 if (!access.Allowed) return StatusCode(StatusCodes.Status429TooManyRequests, access);
             }
 
@@ -676,7 +701,8 @@ public class InstrumentController(ServerSettings settings) : ControllerBase
                     result.HasFutureGex,
                     result.GexExpirationDate,
                     totalCount = result.Patterns.Count,
-                    patterns = result.Patterns.Select(x => new { x.Key, x.Slug, x.Name, x.Category, x.Tone, x.IsGexDerived })
+                    // A preview remains public, but individual pattern identities are metered.
+                    patterns = Array.Empty<object>()
                 });
             return Ok(result);
         }

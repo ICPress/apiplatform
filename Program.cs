@@ -34,6 +34,7 @@ var serverSettings =
 if (serverSettings != null)
 {
     builder.Services.AddSingleton(serverSettings); // register serverSettings
+    builder.Services.AddHostedService<apiplatform.Utils.GuestQuotaCleanupService>();
      ConfigUtil.ConfigureServices(builder.Services, serverSettings);
     if (!string.IsNullOrEmpty(serverSettings.APIEndpoint))
     {

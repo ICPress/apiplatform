@@ -154,7 +154,8 @@ public class MarketController : ControllerBase
     }
 
     // Unambiguous listing-specific history used by the instrument dashboard.
-    [Authorize]
+    [AllowAnonymous]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     [HttpGet("bars/{country}/{market}/{symbol}")]
     public async Task<ActionResult<List<object[]>>> GetBarsByListing(
         [FromRoute] string country,
@@ -169,15 +170,11 @@ public class MarketController : ControllerBase
             string.IsNullOrWhiteSpace(market) || market.Length > 32 ||
             string.IsNullOrWhiteSpace(symbol) || symbol.Length > 32)
             return BadRequest("A valid country, market and ticker symbol are required.");
-        if (User.Identity?.IsAuthenticated == true)
-        {
-            var username = CurrentUserUtil.CurrentUsername(User);
-            if (username == null) return Unauthorized();
-            var access = await InstrumentViewAccess.CheckListingAsync(_serverSettings, username,
-                country, market, symbol, cancellationToken);
-            if (!access.Found) return NotFound();
-            if (!access.Allowed) return StatusCode(StatusCodes.Status429TooManyRequests, access);
-        }
+        var access = await GuestInstrumentAccess.CheckListingAsync(HttpContext, _serverSettings,
+            country, market, symbol, cancellationToken);
+        if (access == null) return Unauthorized();
+        if (!access.Found) return NotFound();
+        if (!access.Allowed) return StatusCode(StatusCodes.Status429TooManyRequests, access);
         return await ReadBarsAsync(
             @"SELECT d.trading_date, d.open_price, d.high_price, d.low_price, d.close_price, d.volume
               FROM stock_daily_ohlc d

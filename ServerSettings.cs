@@ -2,6 +2,8 @@ using Microsoft.Extensions.Options;
 
 public class ServerSettings
 {
+    // Configure the same independent random secret in the website and API via environment.
+    public string GuestAccessSecret { get; set; } = "";
     public List<MarketOverviewEntry> MarketOverview { get; set; } = new();
     // Keys: COUNTRY|EXCHANGE and COUNTRY|EXCHANGE|SYMBOL, respectively.
     public Dictionary<string, string> TradingViewExchanges { get; set; } = new();
