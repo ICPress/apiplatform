@@ -13,6 +13,7 @@ builder.Services.AddControllers().AddJsonOptions(opts =>
     opts.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter());
 });
 // Learn more about configuring Swagger/OpenAPI at https://aka.ms/aspnetcore/swashbuckle
+// Valuations are materialised by eventplatform before its legacy event queue.
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 

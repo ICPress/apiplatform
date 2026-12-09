@@ -157,6 +157,7 @@ public class MarketController : ControllerBase
     [AllowAnonymous]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     [HttpGet("bars/{country}/{market}/{symbol}")]
+    [HttpGet("/archived/Market/bars/{country}/{market}/{symbol}")]
     public async Task<ActionResult<List<object[]>>> GetBarsByListing(
         [FromRoute] string country,
         [FromRoute] string market,
@@ -176,9 +177,9 @@ public class MarketController : ControllerBase
         if (!access.Found) return NotFound();
         if (!access.Allowed) return StatusCode(StatusCodes.Status429TooManyRequests, access);
         return await ReadBarsAsync(
-            @"SELECT d.trading_date, d.open_price, d.high_price, d.low_price, d.close_price, d.volume
+            $@"SELECT d.trading_date, d.open_price, d.high_price, d.low_price, d.close_price, d.volume
               FROM stock_daily_ohlc d
-              JOIN stock_ticker t ON t.stock_ticker_id=d.stock_ticker_id
+              JOIN {(Request.Path.StartsWithSegments("/archived")?"stock_ticker_archived":"stock_ticker")} t ON t.stock_ticker_id=d.stock_ticker_id
               WHERE t.country_code=@country AND t.exchange_code=@market AND t.ticker_symbol=@symbol
                 AND (@before IS NULL OR d.trading_date<@before)
               ORDER BY d.trading_date DESC LIMIT @limit",

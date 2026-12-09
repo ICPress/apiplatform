@@ -67,22 +67,15 @@ public static class GuestInstrumentAccess
     public static async Task<InstrumentViewAccessResult?> CheckListingAsync(HttpContext context, ServerSettings settings,
         string country, string market, string symbol, CancellationToken cancellationToken)
     {
-        if (context.User.Identity?.IsAuthenticated == true)
-        {
-            var username = CurrentUserUtil.CurrentUsername(context.User);
-            return username == null ? null : await InstrumentViewAccess.CheckListingAsync(settings, username, country, market, symbol, cancellationToken);
-        }
-        var ticket = GetTicket(context, settings);
-        if (ticket == null || ticket.IsCrawler) return null;
         await using var connection = new MySqlConnection(settings.MysqlConnectionStoryPop);
         await connection.OpenAsync(cancellationToken);
-        await using var query = new MySqlCommand(@"SELECT stock_ticker_id FROM stock_ticker
+        await using var query = new MySqlCommand($@"SELECT stock_ticker_id FROM {(context.Request.Path.StartsWithSegments("/archived")?"stock_ticker_archived":"stock_ticker")}
             WHERE country_code=@country AND exchange_code=@market AND ticker_symbol=@symbol LIMIT 1", connection);
         query.Parameters.AddWithValue("@country", country.Trim().ToUpperInvariant());
         query.Parameters.AddWithValue("@market", market.Trim());
         query.Parameters.AddWithValue("@symbol", symbol.Trim());
         var raw = await query.ExecuteScalarAsync(cancellationToken);
         if (raw == null || raw == DBNull.Value) return new(false, false, false, 0, Limit, null);
-        return await CheckAsync(connection, ticket, Convert.ToInt64(raw, CultureInfo.InvariantCulture), cancellationToken);
+        return await CheckRequestAsync(context,settings,connection,Convert.ToInt64(raw,CultureInfo.InvariantCulture),cancellationToken,allowCrawler:false);
     }
 }

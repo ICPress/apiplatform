@@ -2,6 +2,8 @@ using Microsoft.Extensions.Options;
 
 public class ServerSettings
 {
+    public bool ValuationRefreshEnabled { get; set; } = true;
+    public int ValuationRefreshSeconds { get; set; } = 60;
     // Configure the same independent random secret in the website and API via environment.
     public string GuestAccessSecret { get; set; } = "";
     public List<MarketOverviewEntry> MarketOverview { get; set; } = new();

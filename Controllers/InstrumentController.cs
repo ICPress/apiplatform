@@ -13,17 +13,24 @@ namespace apiplatform.Controllers;
 
 [ApiController]
 [Route("Instrument")]
+[Route("archived/Instrument")]
 public class InstrumentController(ServerSettings settings) : ControllerBase
 {
+    private bool ArchivedRequest => Request.Path.StartsWithSegments("/archived");
+    private string IdentityTable => ArchivedRequest ? "stock_ticker_archived" : "stock_ticker";
+    private string ArchiveColumns => ArchivedRequest ? ArchiveSelection : "";
+    private const string ArchiveSelection = ",t.is_archived,t.is_delisting,t.is_rename,t.is_merger,t.redirect,t.archived_at,t.effective_date,(SELECT CONCAT(n.country_code,'/',n.exchange_code,'/',n.ticker_symbol) FROM stock_ticker n WHERE n.ticker_symbol=t.redirect AND n.country_code=t.country_code ORDER BY (n.exchange_code=t.exchange_code) DESC,n.stock_ticker_id LIMIT 1) successor_route";
     private const string Columns = "t.stock_ticker_id, t.ticker_symbol, t.exchange_code, t.country_code, t.entity_name, t.has_sec_filings, COALESCE((SELECT g.name FROM stock_ticker_group_relation gr INNER JOIN stock_ticker_group g ON g.group_id=gr.group_id WHERE gr.stock_ticker_id=t.stock_ticker_id ORDER BY g.name LIMIT 1), NULL) AS group_name";
     private sealed record InstrumentSummary(string Id, string Symbol, string Exchange,
         string CountryCode, string Name, string Type, string? TradingViewSymbol,
-        bool HasSecFilings, string? GroupName, string? ReportingCurrency = null);
+        bool HasSecFilings, string? GroupName, string? ReportingCurrency = null, bool IsArchived=false, bool IsDelisting=false, bool IsRename=false, bool IsMerger=false, string? Redirect=null, DateTime? ArchivedAt=null, DateTime? EffectiveDate=null, string? SuccessorRoute=null);
     private sealed record TickerIdentity(long Id, string Symbol, string Exchange,
         string CountryCode, string Name, bool HasSecFilings);
 
     private InstrumentSummary Read(DbDataReader r)
     {
+        object? Optional(string name) { for(var i=0;i<r.FieldCount;i++)if(r.GetName(i)==name)return r.IsDBNull(i)?null:r.GetValue(i);return null; }
+        bool Flag(string name)=>Optional(name) is object value&&Convert.ToBoolean(value);
         var symbol = r.GetString(1).Trim();
         var exchange = r.GetString(2).Trim();
         var country = r.GetString(3).Trim().ToUpperInvariant();
@@ -42,7 +49,7 @@ public class InstrumentController(ServerSettings settings) : ControllerBase
         return new InstrumentSummary(r.GetValue(0).ToString()!, symbol, exchange, country,
             r.IsDBNull(4) ? symbol : r.GetString(4), overview == null ? "instrument" : "etf",
             chartSymbol, !r.IsDBNull(5) && r.GetBoolean(5), r.IsDBNull(6) ? null : r.GetString(6),
-            r.FieldCount > 7 && !r.IsDBNull(7) ? r.GetString(7) : null);
+            Optional("reporting_currency") as string, Flag("is_archived"),Flag("is_delisting"),Flag("is_rename"),Flag("is_merger"),Optional("redirect") as string,Optional("archived_at") as DateTime?,Optional("effective_date") as DateTime?,Optional("successor_route") as string);
     }
 
     private MySqlConnection NewConnection() => new(settings.MysqlConnectionStoryPop);
@@ -50,9 +57,9 @@ public class InstrumentController(ServerSettings settings) : ControllerBase
     private async Task<TickerIdentity?> ResolveTickerAsync(string country, string market, string symbol,
         MySqlConnection connection, CancellationToken cancellationToken)
     {
-        using var command = new MySqlCommand(@"SELECT stock_ticker_id, ticker_symbol, exchange_code,
+        using var command = new MySqlCommand($@"SELECT stock_ticker_id, ticker_symbol, exchange_code,
             country_code, COALESCE(entity_name,ticker_symbol), has_sec_filings
-            FROM stock_ticker
+            FROM {IdentityTable}
             WHERE country_code=@country AND exchange_code=@market AND ticker_symbol=@symbol
             LIMIT 1", connection);
         command.Parameters.AddWithValue("@country", country.Trim().ToUpperInvariant());
@@ -110,6 +117,13 @@ public class InstrumentController(ServerSettings settings) : ControllerBase
         using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var items = new List<InstrumentSummary>();
         while (await reader.ReadAsync(cancellationToken)) items.Add(Read(reader));
+        await reader.CloseAsync();
+        using var archived = new MySqlCommand($@"SELECT {Columns}{ArchiveSelection} FROM stock_ticker_archived t
+            WHERE t.ticker_symbol LIKE @prefix ESCAPE '=' OR t.entity_name LIKE @contains ESCAPE '='
+            ORDER BY (t.ticker_symbol=@q) DESC,t.ticker_symbol,t.archived_at DESC LIMIT 4",connection);
+        archived.Parameters.AddWithValue("@q",q);archived.Parameters.AddWithValue("@prefix",escaped+"%");archived.Parameters.AddWithValue("@contains","%"+escaped+"%");
+        using var archiveReader=await archived.ExecuteReaderAsync(cancellationToken);
+        while(await archiveReader.ReadAsync(cancellationToken))items.Add(Read(archiveReader));
         return Ok(items);
     }
 
@@ -119,8 +133,8 @@ public class InstrumentController(ServerSettings settings) : ControllerBase
         if (id <= 0) return NotFound();
         using var connection = NewConnection();
         await connection.OpenAsync(cancellationToken);
-        using var command = new MySqlCommand($@"SELECT {Columns}
-            FROM stock_ticker t
+        using var command = new MySqlCommand($@"SELECT {Columns}{ArchiveColumns}
+            FROM {IdentityTable} t
             WHERE t.stock_ticker_id=@id", connection);
         command.Parameters.AddWithValue("@id", id);
         using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -135,7 +149,7 @@ public class InstrumentController(ServerSettings settings) : ControllerBase
         if (!ValidListingParts(country, market, symbol)) return NotFound();
         using var connection = NewConnection();
         await connection.OpenAsync(cancellationToken);
-        using var command = new MySqlCommand($@"SELECT {Columns},
+        using var command = new MySqlCommand($@"SELECT {Columns}{ArchiveColumns},
                 (SELECT fmv.unit_code
                  FROM financial_metric_value fmv
                  INNER JOIN financial_metric fm ON fm.metric_id=fmv.metric_id
@@ -145,7 +159,7 @@ public class InstrumentController(ServerSettings settings) : ControllerBase
                    AND fmv.unit_code IS NOT NULL AND fmv.unit_code<>''
                  ORDER BY fr.period_end_date DESC, fr.filed_date DESC, fr.report_id DESC
                  LIMIT 1) AS reporting_currency
-            FROM stock_ticker t
+            FROM {IdentityTable} t
             WHERE t.country_code=@country AND t.exchange_code=@market AND t.ticker_symbol=@symbol
             LIMIT 1", connection);
         command.Parameters.AddWithValue("@country", country.ToUpperInvariant());
@@ -278,9 +292,8 @@ public class InstrumentController(ServerSettings settings) : ControllerBase
                 FROM financial_metric_value AS fmv
                 INNER JOIN financial_metric AS fm ON fm.metric_id=fmv.metric_id
                 INNER JOIN financial_report AS fr ON fr.report_id=fmv.report_id
-                INNER JOIN stock_ticker AS st ON st.stock_ticker_id=fr.stock_ticker_id
                 CROSS JOIN latest_period lp
-                WHERE st.stock_ticker_id=@tickerId
+                WHERE fr.stock_ticker_id=@tickerId
                   AND ((@year IS NOT NULL AND fr.fiscal_year=@year)
                     OR (@year IS NULL AND fr.period_end_date>DATE_SUB(lp.end_date, INTERVAL 12 MONTH)
                        AND fr.period_end_date<=lp.end_date))
